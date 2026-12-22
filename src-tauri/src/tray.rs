@@ -17,7 +17,7 @@ use crate::{i18n, settings};
 pub const TRAY_ID: &str = "main-tray";
 const TRAY_ICON_SIZE: u32 = 32;
 const MENU_ICON_SIZE: u32 = 18;
-/// How often to poll for account switches made outside this app.
+/// How often to poll for account and avatar changes made outside this app.
 const WATCH_INTERVAL: Duration = Duration::from_secs(3);
 /// How often, and how many times, to confirm after startup that the tray icon
 /// really reached the notification area (see `start_registration_guard`).
@@ -367,23 +367,33 @@ fn login_users_modified() -> Option<SystemTime> {
         .ok()
 }
 
+/// Everything outside this app that the tray depends on. The tray is refreshed
+/// whenever two consecutive snapshots differ.
+fn watched_state() -> impl PartialEq {
+    let avatars = steam::registry::steam_path()
+        .map(|p| steam::avatar::avatar_stamps(&p))
+        .unwrap_or_default();
+    (current_account_key(), login_users_modified(), avatars)
+}
+
 /// Watch for changes made outside this app and refresh the tray when one
-/// lands: the active account switching (Steam itself or other tools), or the
-/// saved-account list being rewritten.
+/// lands: the active account switching (Steam itself or other tools), the
+/// saved-account list being rewritten, or a new profile picture.
 ///
 /// Watching `AutoLoginUser` alone missed removals. Deleting an entry from
 /// `loginusers.vdf` — through Steam's own "Remove Account" or by hand — leaves
 /// the registry untouched, so the menu kept the account until the app
 /// restarted, while additions showed up at once because they always come with
-/// a sign-in. The file check is one metadata call per poll; nothing is parsed
-/// unless it changed.
+/// a sign-in. A new profile picture touches neither: Steam only overwrites the
+/// cached PNG, mid-session. The file checks are a few metadata calls per poll;
+/// nothing is parsed or decoded unless something changed.
 fn start_account_watcher(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let mut last = (current_account_key(), login_users_modified());
+        let mut last = watched_state();
         loop {
             std::thread::sleep(WATCH_INTERVAL);
-            let now = (current_account_key(), login_users_modified());
+            let now = watched_state();
             if now != last {
                 last = now;
                 let handle = app.clone();
